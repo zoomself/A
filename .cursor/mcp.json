@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "wudao": {
+      "url": "https://stock.quicktiny.cn/api/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:WUDAO_API_KEY}"
+      }
+    }
+  }
+}
