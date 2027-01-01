@@ -1,6 +1,9 @@
 import { listStocksPage, searchStocks } from "@/lib/market/source";
+import { guardApiRequest } from "@/lib/http/guard";
 
 export async function GET(request: Request) {
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
   const { searchParams } = new URL(request.url);
   const q = searchParams.get("q") ?? "";
   const pageParam = searchParams.get("page");

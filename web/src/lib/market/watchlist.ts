@@ -11,13 +11,15 @@ import {
 } from "@/lib/storage/folder-store";
 import { readLocalWatchlist, writeLocalWatchlist } from "@/lib/storage/local-files";
 import { readSettings } from "@/lib/storage/settings";
+import { withFileLock } from "@/lib/storage/atomic-file";
+import { upsertMysqlStock } from "@/lib/storage/mysql-store";
 import type { MarketCode, StockListItem } from "@/types/market";
 
 type WatchRow = RowDataPacket & {
   symbol: string;
-  code: string;
-  name: string;
-  market: MarketCode;
+  code: string | null;
+  name: string | null;
+  market: MarketCode | null;
   added_at: string;
 };
 
@@ -31,6 +33,7 @@ export function normalizeSymbol(value: string): string | null {
 async function storageWatchlist(): Promise<{
   read: () => Promise<string[]>;
   write: (symbols: string[]) => Promise<void>;
+  lockKey: string;
 } | null> {
   const settings = await readSettings();
   if (settings.storage === "mysql") return null;
@@ -38,9 +41,14 @@ async function storageWatchlist(): Promise<{
     return {
       read: () => readFolderWatchlist(settings.folderPath),
       write: (symbols) => writeFolderWatchlist(settings.folderPath, symbols),
+      lockKey: `watchlist:folder:${settings.folderPath}`,
     };
   }
-  return { read: readLocalWatchlist, write: writeLocalWatchlist };
+  return {
+    read: readLocalWatchlist,
+    write: writeLocalWatchlist,
+    lockKey: "watchlist:local",
+  };
 }
 
 export async function ensureWatchlistTable(): Promise<void> {
@@ -70,11 +78,14 @@ export async function addWatchlist(symbol: string): Promise<boolean> {
   if (!stock) return false;
   const store = await storageWatchlist();
   if (store) {
-    const current = await store.read();
-    if (!current.includes(symbol)) await store.write([symbol, ...current]);
+    await withFileLock(store.lockKey, async () => {
+      const current = await store.read();
+      if (!current.includes(symbol)) await store.write([symbol, ...current]);
+    });
     return true;
   }
   await ensureWatchlistTable();
+  await upsertMysqlStock(stock);
   await executeSql(
     "INSERT INTO watchlist (symbol, added_at) VALUES (?, NOW()) ON DUPLICATE KEY UPDATE added_at = added_at",
     [symbol],
@@ -85,7 +96,9 @@ export async function addWatchlist(symbol: string): Promise<boolean> {
 export async function removeWatchlist(symbol: string): Promise<void> {
   const store = await storageWatchlist();
   if (store) {
-    await store.write((await store.read()).filter((item) => item !== symbol));
+    await withFileLock(store.lockKey, async () => {
+      await store.write((await store.read()).filter((item) => item !== symbol));
+    });
     return;
   }
   await ensureWatchlistTable();
@@ -113,15 +126,33 @@ export async function listWatchlist(): Promise<StockListItem[]> {
   await ensureWatchlistTable();
   const rows = await queryRows<WatchRow>(
     `
-      SELECT s.symbol, s.code, s.name, s.market, w.added_at
+      SELECT w.symbol, s.code, s.name, s.market, w.added_at
       FROM watchlist w
-      INNER JOIN stocks s ON s.symbol = w.symbol
-      ORDER BY w.added_at DESC, s.symbol
+      LEFT JOIN stocks s ON s.symbol = w.symbol
+      ORDER BY w.added_at DESC, w.symbol
     `,
   );
   if (rows.length === 0) return [];
 
-  const placeholders = rows.map(() => "?").join(",");
+  const displayRows = (
+    await Promise.all(
+      rows.map(async (row) => {
+        if (row.code && row.name && row.market) return row;
+        const stock = await getStock(row.symbol).catch(() => null);
+        if (!stock) return null;
+        await upsertMysqlStock(stock).catch(() => undefined);
+        return {
+          ...row,
+          code: stock.code,
+          name: stock.name,
+          market: stock.market,
+        };
+      }),
+    )
+  ).filter((row): row is WatchRow & { code: string; name: string; market: MarketCode } => row !== null);
+  if (displayRows.length === 0) return [];
+
+  const placeholders = displayRows.map(() => "?").join(",");
   const latest = await queryRows<
     RowDataPacket & {
       symbol: string;
@@ -142,7 +173,7 @@ export async function listWatchlist(): Promise<StockListItem[]> {
         ON latest.symbol = d.symbol
        AND latest.trade_date = d.trade_date
     `,
-    rows.map((row) => row.symbol),
+    displayRows.map((row) => row.symbol),
   );
   const latestBySymbol = new Map(
     latest.map((row) => [
@@ -155,7 +186,7 @@ export async function listWatchlist(): Promise<StockListItem[]> {
     ]),
   );
 
-  return rows.map((row) => {
+  return displayRows.map((row) => {
     const quote = latestBySymbol.get(row.symbol);
     return {
       symbol: row.symbol,

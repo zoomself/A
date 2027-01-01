@@ -33,6 +33,9 @@ export function SiteChrome({
             <Link href="/settings" className="nav-link text-[var(--nav-ink)]">
               设置
             </Link>
+            <Link href="/docs" className="nav-link text-[var(--nav-ink)]">
+              接口
+            </Link>
             <Link href="/#intraday" className="nav-link text-[var(--nav-ink)]">
               分时
             </Link>
@@ -40,7 +43,7 @@ export function SiteChrome({
               指标
             </Link>
           </nav>
-          <div className="flex items-center gap-4 md:hidden">
+          <div className="flex min-w-0 items-center gap-3 overflow-x-auto md:hidden">
             <Link href="/watchlist" className="nav-link text-[var(--nav-ink)]">
               自选
             </Link>
@@ -49,6 +52,9 @@ export function SiteChrome({
             </Link>
             <Link href="/settings" className="nav-link text-[var(--nav-ink)]">
               设置
+            </Link>
+            <Link href="/docs" className="nav-link text-[var(--nav-ink)]">
+              接口
             </Link>
           </div>
         </div>
@@ -64,7 +70,7 @@ export function SiteChrome({
           </div>
         </div>
       </header>
-      <main className="flex-1">{children}</main>
+      <main className="min-w-0 flex-1">{children}</main>
       <footer className="bg-canvas-parchment px-6 py-16 text-ink-muted-80">
         <div className="mx-auto grid max-w-[980px] gap-8 md:grid-cols-3">
           <div>
@@ -81,6 +87,9 @@ export function SiteChrome({
               </Link>
               <Link href="/settings" className="block text-ink-muted-80">
                 设置
+              </Link>
+              <Link href="/docs" className="block text-ink-muted-80">
+                接口文档
               </Link>
             </div>
           </div>

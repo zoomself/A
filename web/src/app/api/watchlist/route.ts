@@ -5,8 +5,11 @@ import {
   normalizeSymbol,
   removeWatchlist,
 } from "@/lib/market/watchlist";
+import { guardApiRequest } from "@/lib/http/guard";
 
 export async function GET(request: Request) {
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
   const { searchParams } = new URL(request.url);
   const symbolValue = searchParams.get("symbol");
   if (symbolValue) {
@@ -26,6 +29,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const denied = guardApiRequest(request, { json: true });
+  if (denied) return denied;
   const body = (await request.json().catch(() => null)) as { symbol?: string } | null;
   const symbol = normalizeSymbol(body?.symbol ?? "");
   if (!symbol) {
@@ -42,6 +47,8 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
   const { searchParams } = new URL(request.url);
   const symbol = normalizeSymbol(searchParams.get("symbol") ?? "");
   if (!symbol) {

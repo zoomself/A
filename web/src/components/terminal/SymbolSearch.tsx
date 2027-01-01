@@ -25,12 +25,23 @@ export function SymbolSearch() {
 
   useEffect(() => {
     const q = keyword.trim();
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      const response = await fetch(`/api/stocks?q=${encodeURIComponent(q)}`);
-      const data = (await response.json()) as { stocks: Stock[] };
-      setResults(data.stocks);
+      try {
+        const response = await fetch(`/api/stocks?q=${encodeURIComponent(q)}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const data = (await response.json()) as { stocks?: Stock[] };
+        if (!controller.signal.aborted) setResults(data.stocks ?? []);
+      } catch {
+        if (!controller.signal.aborted) setResults([]);
+      }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [keyword]);
 
   const items = useMemo(() => results.slice(0, 12), [results]);

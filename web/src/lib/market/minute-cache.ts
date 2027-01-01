@@ -1,6 +1,7 @@
 import type { AuctionTick, KlineBar } from "@/types/market";
 
 const PREFIX = "a-share.minute.v10.";
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
 export type MinuteCacheRecord = {
   symbol: string;
@@ -33,10 +34,16 @@ export function readMinuteCache(
     ) {
       return null;
     }
+    const savedAt = Number(parsed.savedAt) || 0;
+    const age = Date.now() - savedAt;
+    if (savedAt <= 0 || age < -60_000 || age > CACHE_TTL_MS) {
+      window.localStorage.removeItem(cacheKey(symbol, days));
+      return null;
+    }
     return {
       symbol,
       days,
-      savedAt: Number(parsed.savedAt) || 0,
+      savedAt,
       bars: parsed.bars,
       auctionTicks: Array.isArray(parsed.auctionTicks) ? parsed.auctionTicks : [],
       limitUp: finiteCachePrice(parsed.limitUp),

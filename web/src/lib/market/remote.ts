@@ -5,10 +5,51 @@ import type { KlineBar, MarketCode, Stock, StockListItem } from "@/types/market"
 
 const KLINE_URL = "https://stock.quicktiny.cn/api/tushare/merged-kline";
 export const FULL_KLINE_BARS = 10000;
+const DEFAULT_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+  Accept: "application/json,text/plain,*/*",
+};
+const KLINE_MIN_INTERVAL_MS = 280;
+const KLINE_SLOW_INTERVAL_MS = 1000;
+const MIN_STOCK_LIST_SIZE = 3000;
 
 export function isRateLimited(error: unknown): boolean {
   return error instanceof Error && error.message.includes("429");
 }
+
+class RateLimiter {
+  private minIntervalMs: number;
+  private nextAt = 0;
+
+  constructor(minIntervalMs: number) {
+    this.minIntervalMs = minIntervalMs;
+  }
+
+  async wait() {
+    const now = Date.now();
+    const delay = Math.max(0, this.nextAt - now);
+    this.nextAt = Math.max(now, this.nextAt) + this.minIntervalMs;
+    if (delay > 0) await sleep(delay);
+  }
+
+  slowDown() {
+    this.minIntervalMs = Math.max(this.minIntervalMs, KLINE_SLOW_INTERVAL_MS);
+  }
+
+  recover() {
+    this.minIntervalMs = Math.max(KLINE_MIN_INTERVAL_MS, Math.round(this.minIntervalMs * 0.92));
+  }
+}
+
+const klineLimiter = new RateLimiter(KLINE_MIN_INTERVAL_MS);
+
+function retryAfterMs(response: Response, attempt: number): number {
+  const raw = Number(response.headers.get("retry-after"));
+  if (Number.isFinite(raw) && raw > 0) return Math.min(90000, raw * 1000);
+  return Math.min(90000, 8000 * attempt);
+}
+
 const EASTMONEY_HOSTS = [
   "https://push2.eastmoney.com",
   "https://82.push2.eastmoney.com",
@@ -52,13 +93,14 @@ async function fetchJson(
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     try {
       const response = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0", ...headers },
+        headers: { ...DEFAULT_HEADERS, ...headers },
         cache: "no-store",
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (response.status === 429) {
         lastError = new Error("request failed: 429");
-        await sleep(Math.min(30000, 12000 * attempt));
+        if (attempt === retries) break;
+        await sleep(retryAfterMs(response, attempt));
         continue;
       }
       if (!response.ok) throw new Error(`request failed: ${response.status}`);
@@ -121,8 +163,38 @@ export async function fetchRemoteKlines(
   const url = new URL(`${KLINE_URL}/${symbol}`);
   url.searchParams.set("days", String(bars));
   url.searchParams.set("adjust", "qfq");
-  const payload = await fetchJson(url.toString(), {}, 60000, 2);
-  return parseKlinePayload(payload);
+
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= 8; attempt += 1) {
+    await klineLimiter.wait();
+    try {
+      const response = await fetch(url.toString(), {
+        headers: DEFAULT_HEADERS,
+        cache: "no-store",
+        signal: AbortSignal.timeout(60000),
+      });
+      if (response.status === 429) {
+        klineLimiter.slowDown();
+        lastError = new Error("request failed: 429");
+        if (attempt === 8) break;
+        await sleep(retryAfterMs(response, attempt));
+        continue;
+      }
+      if (!response.ok) throw new Error(`request failed: ${response.status}`);
+      const payload = (await response.json()) as unknown;
+      klineLimiter.recover();
+      return parseKlinePayload(payload);
+    } catch (error) {
+      lastError = error;
+      if (isRateLimited(error)) {
+        if (attempt === 8) break;
+        continue;
+      }
+      if (attempt === 8) break;
+      await sleep(Math.min(30000, 2000 * attempt));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("kline request failed");
 }
 
 function normalizeDiff(diff: unknown): Record<string, unknown>[] {
@@ -133,7 +205,15 @@ function normalizeDiff(diff: unknown): Record<string, unknown>[] {
   return [];
 }
 
-async function fetchSinaStocks(): Promise<RemoteStock[]> {
+export type StockListProgress = {
+  loaded: number;
+  total: number;
+  message: string;
+};
+
+async function fetchSinaStocks(
+  onProgress?: (progress: StockListProgress) => void | Promise<void>,
+): Promise<RemoteStock[]> {
   const stocks = new Map<string, RemoteStock>();
   for (let page = 1; page <= 90; page += 1) {
     const url = new URL(
@@ -167,13 +247,26 @@ async function fetchSinaStocks(): Promise<RemoteStock[]> {
         tradeDate: null,
       });
     }
+    await onProgress?.({
+      loaded: stocks.size,
+      total: rows.length < 80 ? stocks.size : 0,
+      message: `正在读取新浪股票列表，已拿到 ${stocks.size} 只`,
+    });
     if (rows.length < 80) break;
   }
   return [...stocks.values()].sort((left, right) => left.symbol.localeCompare(right.symbol));
 }
 
-export async function fetchRemoteStocks(force = false): Promise<RemoteStock[]> {
+export async function fetchRemoteStocks(
+  force = false,
+  onProgress?: (progress: StockListProgress) => void | Promise<void>,
+): Promise<RemoteStock[]> {
   if (!force && stockCache && Date.now() - stockCache.at < 5 * 60 * 1000) {
+    await onProgress?.({
+      loaded: stockCache.rows.length,
+      total: stockCache.rows.length,
+      message: `股票列表已就绪，共 ${stockCache.rows.length} 只`,
+    });
     return stockCache.rows;
   }
 
@@ -213,23 +306,29 @@ export async function fetchRemoteStocks(force = false): Promise<RemoteStock[]> {
             tradeDate: null,
           });
         }
+        await onProgress?.({
+          loaded: stocks.size,
+          total: total || stocks.size,
+          message: `正在读取股票列表 ${stocks.size}/${total || stocks.size}`,
+        });
         if (total && page * 100 >= total) break;
         if (rows.length < 100) break;
         page += 1;
       }
       const list = [...stocks.values()].sort((left, right) => left.symbol.localeCompare(right.symbol));
-      if (list.length >= 1000) {
+      const expected = Number.isFinite(total) && total > 0 ? Math.floor(total * 0.98) : Infinity;
+      if (list.length >= MIN_STOCK_LIST_SIZE && list.length >= expected) {
         stockCache = { at: Date.now(), rows: list };
         return list;
       }
-      lastError = new Error(`${host} returned ${list.length} stocks`);
+      lastError = new Error(`${host} returned ${list.length} stocks, expected about ${total}`);
     } catch (error) {
       lastError = error;
     }
   }
   try {
-    const sina = await fetchSinaStocks();
-    if (sina.length >= 1000) {
+    const sina = await fetchSinaStocks(onProgress);
+    if (sina.length >= MIN_STOCK_LIST_SIZE) {
       stockCache = { at: Date.now(), rows: sina };
       return sina;
     }

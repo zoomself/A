@@ -69,9 +69,26 @@ export function sameStorageConfig(left: AppSettings, right: AppSettings): boolea
 
 export type SyncStatus = "idle" | "running" | "paused" | "done" | "error";
 
+export type SyncTaskStatus = "pending" | "running" | "paused" | "done" | "error";
+
+export type SyncTaskProgress = {
+  id: SyncDatasetId;
+  label: string;
+  status: SyncTaskStatus;
+  total: number;
+  done: number;
+  failed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  elapsedMs: number;
+  message: string;
+};
+
 export type SyncState = {
   status: SyncStatus;
   storage: StorageMode;
+  storageKey: string;
+  targetSession: string | null;
   startedAt: string | null;
   updatedAt: string | null;
   finishedAt: string | null;
@@ -82,5 +99,9 @@ export type SyncState = {
   message: string;
   doneSymbols: string[];
   failedSymbols: string[];
+  auctionDate: string | null;
+  auctionDoneSymbols: string[];
+  auctionFailedSymbols: string[];
   datasets: SyncDatasetId[];
+  tasks: SyncTaskProgress[];
 };

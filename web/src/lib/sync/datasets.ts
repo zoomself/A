@@ -1,9 +1,8 @@
-export type SyncDatasetId = "stocks" | "kline";
+export type SyncDatasetId = "stocks" | "kline" | "auction";
 
 export type SyncDataset = {
   id: SyncDatasetId;
   label: string;
-  hint: string;
   defaultChecked: boolean;
 };
 
@@ -11,16 +10,22 @@ export const SYNC_DATASETS: SyncDataset[] = [
   {
     id: "stocks",
     label: "股票列表",
-    hint: "更新本地收录的股票。新股、更名和退市都靠这一项。",
     defaultChecked: false,
   },
   {
     id: "kline",
     label: "日K线",
-    hint: "按本地名单补齐日K。平时点开股票也会自动更新那一只。",
     defaultChecked: true,
   },
+  {
+    id: "auction",
+    label: "集合竞价",
+    defaultChecked: false,
+  },
 ];
+
+export const AUCTION_SYNC_DATASETS: SyncDatasetId[] = ["auction"];
+export const CLOSE_SYNC_DATASETS: SyncDatasetId[] = ["kline"];
 
 export const DEFAULT_SYNC_DATASETS: SyncDatasetId[] = SYNC_DATASETS.filter(
   (item) => item.defaultChecked,

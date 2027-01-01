@@ -1,3 +1,6 @@
+import { beijingNow } from "./session-date";
+import { isTradingDay } from "./trading-calendar";
+
 export type SessionSlot = {
   time: string;
   ts: number;
@@ -67,18 +70,9 @@ export function sessionSlotsForDate(
 }
 
 export function isAShareSessionOpen(now = new Date()): boolean {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Shanghai",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
-  const read = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((part) => part.type === type)?.value ?? "";
-  const weekday = read("weekday");
-  if (weekday === "Sat" || weekday === "Sun") return false;
-  const minutes = Number(read("hour")) * 60 + Number(read("minute"));
+  const current = beijingNow(now);
+  if (!isTradingDay(current.date)) return false;
+  const minutes = current.minutes;
   const morning = minutes >= 9 * 60 + 15 && minutes <= 11 * 60 + 31;
   const afternoon = minutes >= 13 * 60 && minutes <= 15 * 60 + 5;
   return morning || afternoon;

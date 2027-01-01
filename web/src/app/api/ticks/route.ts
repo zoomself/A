@@ -1,6 +1,9 @@
 import { getTicks } from "@/lib/market/ticks";
+import { guardApiRequest } from "@/lib/http/guard";
 
 export async function GET(request: Request) {
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
   const { searchParams } = new URL(request.url);
   const symbol = (searchParams.get("symbol") ?? "").trim().toLowerCase();
   if (!/^(sh|sz|bj)\d{6}$/.test(symbol)) {

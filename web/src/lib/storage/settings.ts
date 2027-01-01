@@ -1,8 +1,9 @@
 import "server-only";
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { writeTextAtomic } from "@/lib/storage/atomic-file";
 import {
   DEFAULT_MYSQL,
   DEFAULT_SETTINGS,
@@ -23,7 +24,7 @@ function asMysql(value: unknown): MysqlSettings {
   const port = Number(row.port);
   return {
     host: String(row.host ?? DEFAULT_MYSQL.host).trim() || DEFAULT_MYSQL.host,
-    port: Number.isFinite(port) && port > 0 ? port : DEFAULT_MYSQL.port,
+    port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : DEFAULT_MYSQL.port,
     user: String(row.user ?? DEFAULT_MYSQL.user).trim() || DEFAULT_MYSQL.user,
     password: String(row.password ?? ""),
     database: String(row.database ?? DEFAULT_MYSQL.database).trim() || DEFAULT_MYSQL.database,
@@ -49,17 +50,8 @@ export async function readSettings(): Promise<AppSettings> {
 }
 
 export async function writeSettings(next: AppSettings): Promise<AppSettings> {
-  const incoming = normalizeSettings(next);
-  const previous = await readSettings();
-  const settings = {
-    ...incoming,
-    mysql: {
-      ...incoming.mysql,
-      password: incoming.mysql.password || previous.mysql.password,
-    },
-  };
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(SETTINGS_FILE, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  const settings = normalizeSettings(next);
+  await writeTextAtomic(SETTINGS_FILE, `${JSON.stringify(settings, null, 2)}\n`);
   return settings;
 }
 
@@ -72,4 +64,13 @@ export function publicSettings(settings: AppSettings): AppSettings {
     ...settings,
     mysql: { ...settings.mysql, password: "" },
   };
+}
+
+export function sameMysqlTarget(left: MysqlSettings, right: MysqlSettings): boolean {
+  return (
+    left.host === right.host &&
+    left.port === right.port &&
+    left.user === right.user &&
+    left.database === right.database
+  );
 }

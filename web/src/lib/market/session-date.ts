@@ -1,3 +1,8 @@
+import {
+  isTradingDay,
+  previousTradingDay,
+} from "./trading-calendar";
+
 export function beijingNow(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Shanghai",
@@ -7,7 +12,7 @@ export function beijingNow(now = new Date()) {
     hour: "2-digit",
     minute: "2-digit",
     weekday: "short",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(now);
   const read = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((part) => part.type === type)?.value ?? "";
@@ -18,34 +23,44 @@ export function beijingNow(now = new Date()) {
   };
 }
 
-function shiftDate(date: string, days: number): string {
-  const value = new Date(`${date}T00:00:00+08:00`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
-}
-
-function isWeekend(date: string): boolean {
-  const weekday = new Date(`${date}T00:00:00+08:00`).getUTCDay();
-  return weekday === 0 || weekday === 6;
-}
-
-function previousWeekday(date: string): string {
-  let cursor = shiftDate(date, -1);
-  while (isWeekend(cursor)) cursor = shiftDate(cursor, -1);
-  return cursor;
-}
-
 export function latestCompletedSessionDate(now = new Date()): string {
   const current = beijingNow(now);
-  if (current.weekday === "Sat" || current.weekday === "Sun" || isWeekend(current.date)) {
-    return previousWeekday(current.date);
+  if (isTradingDay(current.date) && current.minutes >= 15 * 60 + 5) {
+    return current.date;
   }
-  if (current.minutes >= 15 * 60 + 5) return current.date;
-  return previousWeekday(current.date);
+  return previousTradingDay(current.date);
 }
 
 export function isAfterClose(now = new Date()): boolean {
   const current = beijingNow(now);
-  if (current.weekday === "Sat" || current.weekday === "Sun") return true;
+  if (!isTradingDay(current.date)) return true;
   return current.minutes >= 15 * 60 + 5;
+}
+
+function isWeekdaySession(now = new Date()): boolean {
+  const current = beijingNow(now);
+  return isTradingDay(current.date);
+}
+
+export function auctionKeepFrom(now = new Date()): string {
+  const [year, month, day] = beijingNow(now).date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1 - 2, day)).toISOString().slice(0, 10);
+}
+
+export function auctionSessionDate(now = new Date()): string {
+  const current = beijingNow(now);
+  if (!isWeekdaySession(now)) return previousTradingDay(current.date);
+  if (current.minutes >= 9 * 60 + 25) return current.date;
+  return previousTradingDay(current.date);
+}
+
+export function isAuctionPromptWindow(now = new Date()): boolean {
+  if (!isWeekdaySession(now)) return false;
+  const minutes = beijingNow(now).minutes;
+  return minutes >= 9 * 60 + 25 && minutes < 9 * 60 + 30;
+}
+
+export function isClosePromptWindow(now = new Date()): boolean {
+  if (!isWeekdaySession(now)) return false;
+  return beijingNow(now).minutes >= 15 * 60;
 }

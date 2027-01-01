@@ -1,14 +1,21 @@
 import "server-only";
 
-import mysql, { type Pool, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
+import { AsyncLocalStorage } from "node:async_hooks";
+import mysql, {
+  type Pool,
+  type PoolConnection,
+  type ResultSetHeader,
+  type RowDataPacket,
+} from "mysql2/promise";
 
 import { readSettings } from "@/lib/storage/settings";
 import type { MysqlSettings } from "@/lib/storage/types";
 
 declare global {
-  var mysqlPool: Pool | undefined;
-  var mysqlPoolKey: string | undefined;
+  var mysqlPools: Map<string, Pool> | undefined;
 }
+
+const mysqlConfigContext = new AsyncLocalStorage<MysqlSettings>();
 
 function required(name: string, fallback = ""): string {
   return process.env[name]?.trim() || fallback;
@@ -25,10 +32,25 @@ function envMysql(): MysqlSettings {
 }
 
 function poolKey(config: MysqlSettings): string {
-  return `${config.host}:${config.port}:${config.user}:${config.database}:${config.password}`;
+  return JSON.stringify([
+    config.host,
+    config.port,
+    config.user,
+    config.database,
+    config.password,
+  ]);
+}
+
+export function withMysqlConfig<T>(
+  config: MysqlSettings,
+  work: () => Promise<T> | T,
+): Promise<T> {
+  return Promise.resolve(mysqlConfigContext.run(config, work));
 }
 
 export async function resolveMysqlConfig(): Promise<MysqlSettings> {
+  const pinned = mysqlConfigContext.getStore();
+  if (pinned) return pinned;
   const settings = await readSettings();
   if (settings.storage === "mysql") return settings.mysql;
   return envMysql();
@@ -37,9 +59,10 @@ export async function resolveMysqlConfig(): Promise<MysqlSettings> {
 export async function getPool(): Promise<Pool> {
   const config = await resolveMysqlConfig();
   const key = poolKey(config);
-  if (!global.mysqlPool || global.mysqlPoolKey !== key) {
-    if (global.mysqlPool) await global.mysqlPool.end().catch(() => undefined);
-    global.mysqlPool = mysql.createPool({
+  const pools = (global.mysqlPools ??= new Map<string, Pool>());
+  let pool = pools.get(key);
+  if (!pool) {
+    pool = mysql.createPool({
       host: config.host,
       port: config.port,
       user: config.user,
@@ -50,9 +73,9 @@ export async function getPool(): Promise<Pool> {
       charset: "utf8mb4",
       dateStrings: true,
     });
-    global.mysqlPoolKey = key;
+    pools.set(key, pool);
   }
-  return global.mysqlPool;
+  return pool;
 }
 
 export async function queryRows<T extends RowDataPacket>(
@@ -73,6 +96,41 @@ export async function executeResult(sql: string, params: unknown[] = []): Promis
   const pool = await getPool();
   const [result] = await pool.query<ResultSetHeader>(sql, params);
   return result;
+}
+
+export async function queryConn<T extends RowDataPacket>(
+  conn: PoolConnection,
+  sql: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  const [rows] = await conn.query<T[]>(sql, params);
+  return rows;
+}
+
+export async function executeConn(
+  conn: PoolConnection,
+  sql: string,
+  params: unknown[] = [],
+): Promise<void> {
+  await conn.query(sql, params);
+}
+
+export async function withMysqlTransaction<T>(
+  work: (conn: PoolConnection) => Promise<T>,
+): Promise<T> {
+  const pool = await getPool();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await work(conn);
+    await conn.commit();
+    return result;
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
 }
 
 export async function pingMysql(config: MysqlSettings): Promise<void> {

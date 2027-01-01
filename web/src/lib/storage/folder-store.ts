@@ -1,9 +1,10 @@
 import "server-only";
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
-import type { KlineBar, Stock, StockListItem } from "@/types/market";
+import { writeTextAtomic } from "@/lib/storage/atomic-file";
+import type { AuctionTick, KlineBar, Stock, StockListItem } from "@/types/market";
 
 async function readJson<T>(file: string): Promise<T | null> {
   try {
@@ -14,8 +15,7 @@ async function readJson<T>(file: string): Promise<T | null> {
 }
 
 async function writeJson(file: string, value: unknown) {
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify(value)}\n`, "utf8");
+  await writeTextAtomic(file, `${JSON.stringify(value)}\n`);
 }
 
 export function folderPaths(root: string) {
@@ -24,12 +24,15 @@ export function folderPaths(root: string) {
     watchlist: path.join(root, "watchlist.json"),
     klineDir: path.join(root, "kline"),
     kline: (symbol: string) => path.join(root, "kline", `${symbol}.json`),
+    auctionDir: path.join(root, "auction"),
+    auction: (date: string, symbol: string) => path.join(root, "auction", date, `${symbol}.json`),
     sync: path.join(root, "sync-state.json"),
   };
 }
 
 export async function ensureFolder(root: string) {
   await mkdir(path.join(root, "kline"), { recursive: true });
+  await mkdir(path.join(root, "auction"), { recursive: true });
 }
 
 export async function readFolderStocks(root: string): Promise<StockListItem[]> {
@@ -50,6 +53,50 @@ export async function readFolderKlines(root: string, symbol: string): Promise<Kl
 export async function writeFolderKlines(root: string, symbol: string, bars: KlineBar[]) {
   await ensureFolder(root);
   await writeJson(folderPaths(root).kline(symbol), bars);
+}
+
+export async function readFolderAuction(
+  root: string,
+  date: string,
+  symbol: string,
+): Promise<AuctionTick[] | null> {
+  const rows = await readJson<AuctionTick[]>(folderPaths(root).auction(date, symbol));
+  return Array.isArray(rows) ? rows : null;
+}
+
+export async function writeFolderAuction(
+  root: string,
+  date: string,
+  symbol: string,
+  ticks: AuctionTick[],
+) {
+  await ensureFolder(root);
+  await writeJson(folderPaths(root).auction(date, symbol), ticks);
+  const saved = await readFolderAuction(root, date, symbol);
+  if (!saved || saved.length !== ticks.length) {
+    throw new Error(`${symbol} 集合竞价写入数量与下载结果不一致`);
+  }
+}
+
+export async function pruneFolderAuction(root: string, keepFrom: string): Promise<void> {
+  let names: string[] = [];
+  try {
+    names = await readdir(folderPaths(root).auctionDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(name) || name >= keepFrom) continue;
+    await rm(path.join(folderPaths(root).auctionDir, name), { recursive: true, force: true });
+  }
+}
+
+export async function folderAuctionReady(
+  root: string,
+  date: string,
+  symbol: string,
+): Promise<boolean> {
+  return (await readFolderAuction(root, date, symbol)) != null;
 }
 
 export async function readFolderWatchlist(root: string): Promise<string[]> {

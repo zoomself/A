@@ -22,7 +22,8 @@ export function SettingsPage() {
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
-  const unchanged = loaded && sameStorageConfig(settings, saved);
+  const [passwordDirty, setPasswordDirty] = useState(false);
+  const unchanged = loaded && !passwordDirty && sameStorageConfig(settings, saved);
   const canSync = unchanged && hasStorage(saved);
 
   useEffect(() => {
@@ -31,6 +32,7 @@ export function SettingsPage() {
       .then((payload: AppSettings) => {
         setSaved(payload);
         setSettings(payload);
+        setPasswordDirty(false);
         setLoaded(true);
       })
       .catch(() => setMessage("设置读取失败"));
@@ -43,12 +45,16 @@ export function SettingsPage() {
       const response = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(next),
+        body: JSON.stringify({
+          ...next,
+          keepPassword: !passwordDirty && next.storage === "mysql",
+        }),
       });
       const payload = (await response.json()) as AppSettings & { error?: string };
       if (!response.ok) throw new Error(payload.error || "保存失败");
       setSaved(payload);
       setSettings(payload);
+      setPasswordDirty(false);
       setMessage("设置已保存");
       await sync?.refresh();
     } catch (error) {
@@ -71,7 +77,7 @@ export function SettingsPage() {
   }
 
   function openSync() {
-    setMessage("请在右下角选择要同步的数据，默认只勾选日K线");
+    setMessage("请在右下角选择要同步的数据，可勾选股票列表、日K线和集合竞价");
     sync?.reveal();
   }
 
@@ -173,15 +179,29 @@ export function SettingsPage() {
                   <input
                     type="password"
                     className="search-pill mt-1"
-                    placeholder="已保存的密码可留空不改"
+                    placeholder="未修改连接信息时可留空沿用"
                     value={settings.mysql.password}
-                    onChange={(event) =>
+                    onChange={(event) => {
+                      setPasswordDirty(true);
                       setSettings((current) => ({
                         ...current,
                         mysql: { ...current.mysql, password: event.target.value },
-                      }))
-                    }
+                      }));
+                    }}
                   />
+                  <button
+                    type="button"
+                    className="mt-1 text-left text-[12px] text-primary"
+                    onClick={() => {
+                      setPasswordDirty(true);
+                      setSettings((current) => ({
+                        ...current,
+                        mysql: { ...current.mysql, password: "" },
+                      }));
+                    }}
+                  >
+                    使用空密码并清除已保存密码
+                  </button>
                 </label>
                 <label className="caption text-ink-muted-48 md:col-span-2">
                   数据库名
@@ -215,7 +235,7 @@ export function SettingsPage() {
                 <button type="button" className="btn-pearl self-start" onClick={() => void pickFolder()}>
                   选择文件夹
                 </button>
-                <p className="caption text-ink-muted-48">数据会按 JSON 保存，包含股票列表和每只股票的日K。</p>
+                <p className="caption text-ink-muted-48">数据会按 JSON 保存，包含股票列表、日K和集合竞价。</p>
               </div>
             ) : null}
 

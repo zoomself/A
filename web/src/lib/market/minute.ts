@@ -2,6 +2,10 @@ import "server-only";
 
 import type { AuctionTick, KlineBar, MinuteSnapshot } from "@/types/market";
 import { fetchTdxAuctionTicks } from "@/lib/market/tdx-auction";
+import {
+  applyFirstDayPreClose,
+  isTencentSyntheticMiddayPoint,
+} from "@/lib/market/minute-normalize";
 
 const EASTMONEY_TRENDS2_HOSTS = [
   "https://push2delay.eastmoney.com/api/qt/stock/trends2/get",
@@ -12,7 +16,12 @@ const EASTMONEY_TRENDS_HOSTS = [
   "https://push2his.eastmoney.com/api/qt/stock/trends/get",
   "https://push2.eastmoney.com/api/qt/stock/trends/get",
 ];
+const EASTMONEY_KLINE_HOSTS = [
+  "https://push2his.eastmoney.com",
+  "https://push2.eastmoney.com",
+];
 const TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/day/query";
+const previousCloseCache = new Map<string, { at: number; value: number | null }>();
 
 export async function getMinutes(
   symbol: string,
@@ -20,22 +29,20 @@ export async function getMinutes(
 ): Promise<MinuteSnapshot> {
   if (days === 1) {
     try {
-      return await fetchEastMoneyTrends(symbol);
+      const snapshot = await fetchEastMoneyTrends(symbol);
+      return await resolveFirstDayPreClose(symbol, 1, snapshot);
     } catch {
       // trends/get is the reachable auction series on this network.
     }
   }
   try {
     const snapshot = await fetchEastMoneyTrends2(symbol, days);
-    const dates = new Set(snapshot.bars.map((bar) => bar.time.slice(0, 10)));
-    if (days === 5 && dates.size < 2) {
-      throw new Error("eastmoney 5-day incomplete");
-    }
-    return snapshot;
+    return await resolveFirstDayPreClose(symbol, days, snapshot);
   } catch {
     // Fall through to Tencent continuous-session minutes.
   }
-  return fetchTencent(symbol, days);
+  const snapshot = await fetchTencent(symbol, days);
+  return resolveFirstDayPreClose(symbol, days, snapshot);
 }
 
 async function fetchEastMoneyTrends2(
@@ -45,7 +52,12 @@ async function fetchEastMoneyTrends2(
   let lastError: unknown;
   for (const host of EASTMONEY_TRENDS2_HOSTS) {
     try {
-      return await fetchEastMoneyTrends2From(host, symbol, days);
+      const snapshot = await fetchEastMoneyTrends2From(host, symbol, days);
+      if (days === 5) {
+        const dates = new Set(snapshot.bars.map((bar) => bar.time.slice(0, 10)));
+        if (dates.size < 2) throw new Error(`${host} returned fewer than 5 days`);
+      }
+      return snapshot;
     } catch (error) {
       lastError = error;
     }
@@ -136,7 +148,16 @@ async function fetchEastMoneyTrends(symbol: string): Promise<MinuteSnapshot> {
   let lastError: unknown;
   for (const host of EASTMONEY_TRENDS_HOSTS) {
     try {
-      const snapshot = await fetchEastMoneyTrendsFrom(host, secid);
+      let snapshot = await fetchEastMoneyTrendsFrom(host, secid);
+      if (snapshot.preClose == null) {
+        const firstDate = snapshot.bars[0]?.time.slice(0, 10);
+        if (firstDate) {
+          const previousClose = await fetchPreviousRawClose(symbol, firstDate);
+          if (previousClose != null) {
+            snapshot = applyFirstDayPreClose(snapshot, 1, previousClose);
+          }
+        }
+      }
       return await enrichAuction(symbol, secid, snapshot);
     } catch (error) {
       lastError = error;
@@ -181,7 +202,7 @@ async function fetchEastMoneyTrendsFrom(
   const firstStamp = parseTrendStamp(rows[0]?.f2);
   const firstAvg = scaleTrendPrice(rows[0]?.f8, 1000);
   const sessionPreClose =
-    firstStamp && firstStamp.slice(11, 16) <= "09:30" ? firstAvg : null;
+    firstStamp && firstStamp.slice(11, 16) < "09:30" ? firstAvg : null;
   const bars: KlineBar[] = [];
   const auctionBooks = new Map<string, { matched: number | null; unmatched: number | null; side: "buy" | "sell" | null }>();
   let dayPreClose = sessionPreClose;
@@ -284,12 +305,12 @@ function fallbackPriceLimits(
 ): { limitUp: number | null; limitDown: number | null } {
   if (preClose == null || preClose <= 0) return { limitUp: null, limitDown: null };
   const code = symbol.slice(2);
-  const pct = /ST/i.test(name)
-    ? 0.05
-    : symbol.startsWith("bj")
-      ? 0.3
-      : /^(300|301|688|689)/.test(code)
-        ? 0.2
+  const pct = symbol.startsWith("bj")
+    ? 0.3
+    : /^(300|301|688|689)/.test(code)
+      ? 0.2
+      : /ST/i.test(name)
+        ? 0.05
         : 0.1;
   return {
     limitUp: Math.round(preClose * (1 + pct) * 100) / 100,
@@ -559,6 +580,7 @@ async function fetchTencent(
       const hhmm = parts[0] ?? "";
       const close = Number(parts[1]);
       if (hhmm.length < 4 || !Number.isFinite(close)) continue;
+      if (isTencentSyntheticMiddayPoint(hhmm)) continue;
       const stamp = `${date} ${hhmm.slice(0, 2)}:${hhmm.slice(2, 4)}`;
       const cumVolume = Number(parts[2]);
       const cumAmount = Number(parts[3]);
@@ -601,6 +623,63 @@ async function fetchTencent(
   }
   if (bars.length === 0) throw new Error("tencent minute parse empty");
   return { bars, preClose: finitePrice(quotePreClose) };
+}
+
+async function resolveFirstDayPreClose(
+  symbol: string,
+  days: 1 | 5,
+  snapshot: MinuteSnapshot,
+): Promise<MinuteSnapshot> {
+  if (days === 1 && snapshot.preClose != null) return snapshot;
+  const firstDate = snapshot.bars[0]?.time.slice(0, 10);
+  if (!firstDate) return snapshot;
+  const previousClose = await fetchPreviousRawClose(symbol, firstDate);
+  if (previousClose == null) return snapshot;
+  return applyFirstDayPreClose(snapshot, days, previousClose);
+}
+
+async function fetchPreviousRawClose(
+  symbol: string,
+  beforeDate: string,
+): Promise<number | null> {
+  const cacheKey = `${symbol}:${beforeDate}`;
+  const cached = previousCloseCache.get(cacheKey);
+  const maxAge = cached?.value == null ? 60_000 : 24 * 60 * 60 * 1000;
+  if (cached && Date.now() - cached.at < maxAge) return cached.value;
+
+  const code = symbol.slice(2);
+  const secid = `${symbol.startsWith("sh") ? "1" : "0"}.${code}`;
+  for (const host of EASTMONEY_KLINE_HOSTS) {
+    try {
+      const url = new URL(`${host}/api/qt/stock/kline/get`);
+      url.searchParams.set("secid", secid);
+      url.searchParams.set("klt", "101");
+      url.searchParams.set("fqt", "0");
+      url.searchParams.set("lmt", "10");
+      url.searchParams.set("end", "20500101");
+      url.searchParams.set("fields1", "f1,f2,f3,f4,f5,f6");
+      url.searchParams.set("fields2", "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61");
+      const payload = (await fetchJson(url.toString(), {
+        Referer: "https://quote.eastmoney.com/",
+      })) as { data?: { klines?: string[] } };
+      const rows = payload.data?.klines ?? [];
+      let previous: number | null = null;
+      for (const row of rows) {
+        const [date, , closeText] = row.split(",");
+        if (!date || date >= beforeDate) continue;
+        const close = Number(closeText);
+        if (Number.isFinite(close) && close > 0) previous = close;
+      }
+      if (previous != null) {
+        previousCloseCache.set(cacheKey, { at: Date.now(), value: previous });
+        return previous;
+      }
+    } catch {
+      // Try the next host, then leave the existing baseline untouched.
+    }
+  }
+  previousCloseCache.set(cacheKey, { at: Date.now(), value: null });
+  return null;
 }
 
 function finitePrice(value: number | null | undefined): number | null {

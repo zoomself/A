@@ -1,9 +1,12 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { guardApiRequest } from "@/lib/http/guard";
 
 const execFileAsync = promisify(execFile);
 
-export async function POST() {
+export async function POST(request: Request) {
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
   if (process.platform !== "win32") {
     return Response.json({ error: "当前系统请直接填写文件夹路径" }, { status: 400 });
   }

@@ -1,5 +1,6 @@
 "use client";
 
+// Keep the named export stable for the server page wrapper.
 import { useEffect, useRef, useState } from "react";
 
 import { SiteChrome } from "@/components/site/SiteChrome";
